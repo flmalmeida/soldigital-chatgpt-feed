@@ -1,0 +1,46 @@
+name: Atualizar catálogo ChatGPT
+on:
+  schedule:
+    - cron: '17 */6 * * *'
+  workflow_dispatch:
+permissions:
+  contents: write
+concurrency:
+  group: soldigital-chatgpt-feed
+  cancel-in-progress: false
+jobs:
+  update:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+      - name: Gerar e verificar snapshot do catálogo
+        run: |
+          python3 gerar_feed.py --output "$RUNNER_TEMP/feed"
+          python3 - <<'PY'
+          import gzip, json, os, pathlib
+          old=pathlib.Path('soldigital-openai.jsonl.gz')
+          new=pathlib.Path(os.environ['RUNNER_TEMP'])/'feed'/'soldigital-openai.jsonl.gz'
+          def read(p):
+              with gzip.open(p, 'rt', encoding='utf-8') as f:
+                  return [json.loads(line) for line in f]
+          current=read(new)
+          previous=read(old)
+          if len(current) < len(previous)*.90:
+              raise SystemExit(f'Snapshot incompleto: {len(current)} vs {len(previous)}')
+          if len(current) != len({r['item_id'] for r in current}):
+              raise SystemExit('IDs duplicados')
+          print(f'Snapshot validado: {len(current)} SKUs')
+          PY
+          cp "$RUNNER_TEMP/feed/soldigital-openai.jsonl.gz" soldigital-openai.jsonl.gz
+      - name: Publicar apenas o catálogo atualizado
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          git add -- soldigital-openai.jsonl.gz
+          if git diff --cached --quiet; then
+            echo "Sem alterações nos produtos."
+          else
+            git commit -m "Atualiza snapshot público de produtos"
+            git push origin main
+          fi
